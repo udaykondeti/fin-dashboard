@@ -15,7 +15,7 @@ let _connecting = null;
 
 function serverPath() {
   return process.env.GMAIL_MCP_PATH ||
-    path.join(process.env.HOME || os.homedir(), 'repos', 'kirakon-devdesk', 'gmail-mcp', 'server.mjs');
+    path.join(process.env.HOME || os.homedir(), 'repos', 'gmail-map', 'server.mjs');
 }
 
 function isAvailable() {
