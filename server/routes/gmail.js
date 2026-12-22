@@ -118,13 +118,17 @@ router.post('/poll', async (req, res) => {
 // Comprehensive "use all my emails to update my finances": sweeps financial
 // mail and upserts credit cards, scheduled payments, AND transactions. Wider
 // and deeper than /poll (which only does recurring payments).
+//
+// Mail is read through the independent Gmail MCP server (which owns the Gmail
+// credentials) — Fin does no Gmail OAuth here, so no per-user token is needed.
 router.post('/sync', async (req, res) => {
-  if (!requireGmailConfig(res)) return;
-  const tokens = gmail.getTokens(req.user.id);
-  if (!tokens) return res.status(400).json({ error: 'Gmail not connected' });
+  const mcpGmail = require('../services/mcpGmailClient');
+  if (!mcpGmail.isAvailable()) {
+    return res.status(503).json({ error: 'Gmail MCP server not found', path: mcpGmail.serverPath() });
+  }
 
   const days = Math.min(1095, Math.max(1, Number(req.body?.days) || 365));
-  const maxResults = Math.min(500, Math.max(1, Number(req.body?.maxResults) || 200));
+  const maxResults = Math.min(50, Math.max(1, Number(req.body?.maxResults) || 50));
   const dryRun = req.body?.dryRun === true;
 
   try {

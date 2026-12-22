@@ -1,23 +1,22 @@
 #!/usr/bin/env node
 // gmail-finance-sync.js — Comprehensive "use all my emails to update my finances".
 //
-// For each user with Gmail connected, sweeps financial emails and uses the
-// local LLM to CLASSIFY + EXTRACT each one into one of:
+// Reads mail ONLY through the independent Gmail MCP server (which owns the Gmail
+// credentials) — Fin does no Gmail OAuth of its own here. For each financial
+// email it uses the local LLM to CLASSIFY + EXTRACT into one of:
 //   - credit_card        → upsert outstanding balance + due date (credit_cards)
 //   - scheduled_payment  → upsert recurring bill (scheduled_payments)
 //   - transaction        → insert a paid receipt / debit-credit (transactions)
 //   - skip               → ignore
 //
-// Everything is idempotent (transactions keyed by Gmail message id; cards by
-// name+bank; scheduled payments by name), so it is safe to re-run. This is the
-// wide, on-demand counterpart to the daily gmail-poller (which only does
-// recurring payments).
+// Idempotent (transactions keyed by Gmail message id; cards by name+bank;
+// scheduled payments by name) — safe to re-run.
 //
 // Usage:
-//   node scripts/gmail-finance-sync.js --email you@gmail.com [--days 365] [--max 200] [--dry-run]
-//   (omit --email to run for every user with Gmail connected)
+//   node scripts/gmail-finance-sync.js [--email you@gmail.com] [--days 365] [--max 50] [--dry-run]
+//   (no --email → the first Fin user; the mailbox is whatever the Gmail MCP owns)
 //
-// Exported as runFinanceSyncForUser(userId, opts) for a manual API route.
+// Exported as runFinanceSyncForUser(userId, opts) for the POST /api/gmail/sync route.
 
 require('dotenv').config();
 const path = require('path');
@@ -25,13 +24,12 @@ process.env.DB_PATH = process.env.DB_PATH || path.join(__dirname, '..', 'data', 
 process.env.NODE_ENV = 'production';
 
 const db           = require('../server/db/database');
-const gmailSvc     = require('../server/services/gmailService');
 const ollamaClient = require('../server/services/ollamaClient');
+const gmail        = require('../server/services/mcpGmailClient');
 const fin          = require('../server/services/financeImport');
 
-const MODEL = process.env.OLLAMA_MODEL || 'mistral';
+const MODEL = process.env.OLLAMA_MODEL || 'qwen3.5:9b';
 
-// Gmail search targeting money-related mail (banks, cards, utilities, receipts).
 const FINANCE_QUERY =
   '(statement OR bill OR payment OR receipt OR invoice OR transaction OR "credit card" ' +
   'OR debited OR credited OR due OR EMI OR subscription OR renewal)';
@@ -81,19 +79,23 @@ async function classify(emailText) {
   return parseJsonLoose(r.output);
 }
 
-async function runFinanceSyncForUser(userId, { days = 365, maxResults = 200, dryRun = false } = {}) {
+async function runFinanceSyncForUser(userId, { days = 365, maxResults = 50, dryRun = false } = {}) {
   const query = `${FINANCE_QUERY} newer_than:${days}d`;
-  const emails = await gmailSvc.fetchEmails(userId, { query, maxResults });
+  const summaries = await gmail.searchEmails(query, maxResults);
   const res = {
-    emails: emails.length, processed: 0, skipped: 0, lowConfidence: 0, errors: 0,
+    emails: summaries.length, processed: 0, skipped: 0, lowConfidence: 0, errors: 0,
     credit_cards: { inserted: 0, updated: 0 },
     scheduled_payments: { inserted: 0, updated: 0 },
     transactions: { inserted: 0, skipped: 0 },
   };
 
-  for (const email of emails) {
-    const text = `Subject: ${email.subject}\nFrom: ${email.from}\nDate: ${email.date}\n\n${email.body || email.snippet || ''}`;
-    let rec;
+  for (const s of summaries) {
+    let full, rec;
+    try {
+      full = await gmail.getEmail(s.id);
+    } catch (e) { res.errors++; continue; }
+
+    const text = `Subject: ${full.subject || s.subject}\nFrom: ${full.from || s.from}\nDate: ${full.date || s.date}\n\n${full.body || full.snippet || s.snippet || ''}`;
     try { rec = await classify(text); }
     catch (e) { res.errors++; continue; }
 
@@ -108,7 +110,7 @@ async function runFinanceSyncForUser(userId, { days = 365, maxResults = 200, dry
         const action = fin.upsertScheduledPayment(userId, rec, { dryRun });
         res.scheduled_payments[action === 'updated' ? 'updated' : 'inserted']++;
       } else if (rec.type === 'transaction' && rec.amount) {
-        const action = fin.upsertTransaction(userId, { ...rec, source_ref: `gmail:${email.id}` }, { dryRun });
+        const action = fin.upsertTransaction(userId, { ...rec, source_ref: `gmail:${s.id}` }, { dryRun });
         res.transactions[action === 'inserted' ? 'inserted' : 'skipped']++;
       } else {
         res.skipped++;
@@ -116,7 +118,7 @@ async function runFinanceSyncForUser(userId, { days = 365, maxResults = 200, dry
       }
       res.processed++;
     } catch (e) {
-      console.error(`[gmail-finance-sync] upsert failed (user ${userId}, email ${email.id}): ${e.message}`);
+      console.error(`[gmail-finance-sync] upsert failed (user ${userId}, email ${s.id}): ${e.message}`);
       res.errors++;
     }
   }
@@ -128,34 +130,34 @@ async function main() {
   const argv = process.argv.slice(2);
   const dryRun = argv.includes('--dry-run');
   const getArg = (f, d) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : d; };
-  const email = getArg('--email', null);
+  const email = getArg('--email', process.env.FIN_SYNC_EMAIL || null);
   const days = parseInt(getArg('--days', '365'), 10);
-  const max = parseInt(getArg('--max', '200'), 10);
+  const max = parseInt(getArg('--max', '50'), 10);
 
-  if (!gmailSvc.isGmailConfigured()) { console.error('GMAIL_CLIENT_ID not set.'); process.exit(1); }
-
-  let users;
-  if (email) {
-    const u = db.prepare('SELECT id, email FROM users WHERE email = ?').get(email);
-    if (!u) { console.error(`No user with email ${email}`); process.exit(1); }
-    users = [u];
-  } else {
-    users = db.prepare(`SELECT u.id, u.email FROM users u INNER JOIN gmail_tokens g ON g.user_id = u.id`).all();
+  if (!gmail.isAvailable()) {
+    console.error(`Gmail MCP server not found at ${gmail.serverPath()}. Set GMAIL_MCP_PATH.`);
+    process.exit(1);
   }
-  if (!users.length) { console.error('No users with Gmail connected.'); process.exit(0); }
 
-  console.log(`Mode: ${dryRun ? 'DRY RUN' : 'WRITE'} · lookback ${days}d · max ${max}/user · model ${MODEL}\n`);
-  for (const u of users) {
-    try {
-      const r = await runFinanceSyncForUser(u.id, { days, maxResults: max, dryRun });
-      console.log(`user #${u.id} ${u.email}: ${r.emails} emails → ` +
-        `cards +${r.credit_cards.inserted}/~${r.credit_cards.updated}, ` +
-        `payments +${r.scheduled_payments.inserted}/~${r.scheduled_payments.updated}, ` +
-        `txns +${r.transactions.inserted} (${r.transactions.skipped} dup), ` +
-        `skip ${r.skipped}, lowConf ${r.lowConfidence}, err ${r.errors}`);
-    } catch (e) {
-      console.error(`user #${u.id} failed: ${e.message}`);
-    }
+  // Gmail is one mailbox (owned by the MCP server); finances go to one Fin user.
+  const user = email
+    ? db.prepare('SELECT id, email FROM users WHERE email = ?').get(email)
+    : db.prepare('SELECT id, email FROM users ORDER BY id LIMIT 1').get();
+  if (!user) { console.error(email ? `No user ${email}` : 'No users in DB'); process.exit(1); }
+
+  console.log(`Mode: ${dryRun ? 'DRY RUN' : 'WRITE'} · lookback ${days}d · max ${max} · model ${MODEL}`);
+  console.log(`Target Fin user: #${user.id} ${user.email} · via Gmail MCP ${gmail.serverPath()}\n`);
+  try {
+    const r = await runFinanceSyncForUser(user.id, { days, maxResults: max, dryRun });
+    console.log(`${r.emails} emails → ` +
+      `cards +${r.credit_cards.inserted}/~${r.credit_cards.updated}, ` +
+      `payments +${r.scheduled_payments.inserted}/~${r.scheduled_payments.updated}, ` +
+      `txns +${r.transactions.inserted} (${r.transactions.skipped} dup), ` +
+      `skip ${r.skipped}, lowConf ${r.lowConfidence}, err ${r.errors}`);
+  } catch (e) {
+    console.error(`Sync failed: ${e.message}`);
+  } finally {
+    await gmail.close();
   }
   process.exit(0);
 }
