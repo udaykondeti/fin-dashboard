@@ -114,6 +114,28 @@ router.post('/poll', async (req, res) => {
   }
 });
 
+// ─── POST /api/gmail/sync ─────────────────────────────────────────────────
+// Comprehensive "use all my emails to update my finances": sweeps financial
+// mail and upserts credit cards, scheduled payments, AND transactions. Wider
+// and deeper than /poll (which only does recurring payments).
+router.post('/sync', async (req, res) => {
+  if (!requireGmailConfig(res)) return;
+  const tokens = gmail.getTokens(req.user.id);
+  if (!tokens) return res.status(400).json({ error: 'Gmail not connected' });
+
+  const days = Math.min(1095, Math.max(1, Number(req.body?.days) || 365));
+  const maxResults = Math.min(500, Math.max(1, Number(req.body?.maxResults) || 200));
+  const dryRun = req.body?.dryRun === true;
+
+  try {
+    const { runFinanceSyncForUser } = require('../../scripts/gmail-finance-sync');
+    const result = await runFinanceSyncForUser(req.user.id, { days, maxResults, dryRun });
+    res.json({ message: dryRun ? 'Sync dry-run complete' : 'Sync complete', days, dryRun, ...result });
+  } catch (err) {
+    res.status(500).json({ error: 'Sync failed', message: err.message });
+  }
+});
+
 // Standalone handler for the public OAuth callback (no auth middleware).
 // Mounted directly in server/index.js at GET /api/gmail/callback.
 async function oauthCallback(req, res) {
