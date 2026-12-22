@@ -150,7 +150,27 @@ function _walkPayload(node, acc) {
  * where attachments is [{ filename, mimeType, attachmentId, size }] (metadata
  * only — call downloadAttachmentText() to pull and extract text from one).
  */
-async function fetchEmails(userId, { query = '', sinceDate = null, maxResults = 50 } = {}) {
+const _sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+// Gmail enforces a per-user quota (units/minute). A full message.get costs ~5
+// units, so fetching many back-to-back can trip "Quota exceeded". Pace the
+// requests and back off exponentially on rate/quota errors.
+async function _getMessageFull(gmail, id, { retries = 5 } = {}) {
+  let delay = 2000;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await gmail.users.messages.get({ userId: 'me', id, format: 'full' });
+    } catch (e) {
+      const msg = e?.message || '';
+      const isRate = e?.code === 429 || e?.response?.status === 429 ||
+        /quota|rate ?limit|rateLimitExceeded|userRateLimitExceeded/i.test(msg);
+      if (isRate && attempt < retries) { await _sleep(delay); delay = Math.min(delay * 2, 30000); continue; }
+      throw e;
+    }
+  }
+}
+
+async function fetchEmails(userId, { query = '', sinceDate = null, maxResults = 50, throttleMs = 150 } = {}) {
   const gmail  = await getGmailClient(userId);
   let q = query || 'subject:(bill OR invoice OR payment OR due OR receipt OR statement)';
   if (sinceDate) q += ` after:${Math.floor(sinceDate.getTime() / 1000)}`;
@@ -164,9 +184,8 @@ async function fetchEmails(userId, { query = '', sinceDate = null, maxResults = 
 
   for (const msg of messages) {
     try {
-      const detail = await gmail.users.messages.get({
-        userId: 'me', id: msg.id, format: 'full'
-      });
+      if (throttleMs) await _sleep(throttleMs);
+      const detail = await _getMessageFull(gmail, msg.id);
       const headers = detail.data.payload?.headers || [];
       const subject = headers.find(h => h.name === 'Subject')?.value || '';
       const from    = headers.find(h => h.name === 'From')?.value    || '';
