@@ -28,7 +28,9 @@ const ollamaClient = require('../server/services/ollamaClient');
 const gmail        = require('../server/services/mcpGmailClient');
 const fin          = require('../server/services/financeImport');
 
-const MODEL = process.env.OLLAMA_MODEL || 'qwen3.5:9b';
+// Classification is a high-volume mechanical task, so default to a fast
+// NON-reasoning model (not the global reasoning model). Override via FIN_SYNC_MODEL.
+const MODEL = process.env.FIN_SYNC_MODEL || 'gemma3:12b';
 
 const FINANCE_QUERY =
   '(statement OR bill OR payment OR receipt OR invoice OR transaction OR "credit card" ' +
@@ -104,9 +106,10 @@ async function classify(emailText) {
   return parseJsonLoose(r.output);
 }
 
-async function runFinanceSyncForUser(userId, { days = 365, maxResults = 50, dryRun = false } = {}) {
+async function runFinanceSyncForUser(userId, { days = 365, maxResults = 50, dryRun = false, verbose = false } = {}) {
   const query = `${FINANCE_QUERY} newer_than:${days}d`;
   const summaries = await gmail.searchEmails(query, maxResults);
+  if (verbose) console.log(`[sync] ${summaries.length} candidate emails; classifying with ${MODEL} (first call warms the model)…`);
   const res = {
     emails: summaries.length,
     duplicate: 0,         // per-email dedup via gmail_messages
@@ -141,7 +144,10 @@ async function runFinanceSyncForUser(userId, { days = 365, maxResults = 50, dryR
     WHERE user_id = ? AND message_id = ?
   `);
 
+  let i = 0;
   for (const s of summaries) {
+    i++;
+    if (verbose) console.log(`[sync] ${i}/${summaries.length} ${(s.subject || '(no subject)').slice(0, 56)}`);
     // Per-message dedup first — saves a full get + LLM round-trip on replays.
     const seen = db.prepare('SELECT 1 FROM gmail_messages WHERE user_id = ? AND message_id = ?')
       .get(userId, s.id);
@@ -243,7 +249,7 @@ async function main() {
   console.log(`Mode: ${dryRun ? 'DRY RUN' : 'WRITE'} · lookback ${days}d · max ${max} · model ${MODEL}`);
   console.log(`Target Fin user: #${user.id} ${user.email} · via Gmail MCP ${gmail.serverPath()}\n`);
   try {
-    const r = await runFinanceSyncForUser(user.id, { days, maxResults: max, dryRun });
+    const r = await runFinanceSyncForUser(user.id, { days, maxResults: max, dryRun, verbose: true });
     console.log(`${r.emails} emails (dup ${r.duplicate}) → ` +
       `cards +${r.credit_cards.inserted}/~${r.credit_cards.updated}, ` +
       `payments +${r.scheduled_payments.inserted}/~${r.scheduled_payments.updated}, ` +
