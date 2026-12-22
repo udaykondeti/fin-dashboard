@@ -27,15 +27,15 @@ npm start        # node server/index.js
 
 The app listens on `PORT` (default 3001) and serves both the API and the static frontend from the same Express process. There is no build step, no test suite, and no linter configured.
 
-**Deployment: Mac Mini** — all apps run on Mac Mini (EC2 decommissioned).
+**Deployment: Mac Mini** — all apps run on the Mac Mini. **kirakon desktop is decommissioned** (previously ran vLLM behind `ai2.kirakon.com`); EC2 is also gone. The only remaining reference to `kirakon` in the stack is the DNS zone (`*.kirakon.com`) and the tunnel name (`kirakon-mini`). Anything outside those two names that still points at a `kirakon`-labeled host is stale and should be treated as a Mini target.
 - Host: `100.85.165.105`, SSH port `2323`, user `kiran`
 - Repo path: `/Users/kiran/repos/fin-dashboard`
 - Port: `3001`, PM2 name: `fin-dashboard`
 - All repos live under `~/repos`. Never clone or check out a copy anywhere else.
 - Pippy auto-deploys on every push to `main` via webhook → SSH → `npm install --production && pm2 restart fin-dashboard`. It does not always fire — verify with `git log --oneline -1` on the box before assuming a merge reached production.
-- Nginx at `/opt/homebrew/etc/nginx/servers/kirakon.conf` routes `fin.kirakon.com` → `localhost:3001`
+- **No reverse proxy in fin's public path.** `cloudflared` forwards `fin.kirakon.com` straight to `http://localhost:3001` (Express). Caddy is now the Mini's reverse proxy for the few services that *do* need path-splitting (notably `ai.kirakon.com`) — it replaces the earlier nginx. Neither nginx nor Caddy sits in front of fin-dashboard.
 
-**Edge / TLS — Cloudflare tunnel, not Let's Encrypt, and nginx is NOT in the public path.** `fin.kirakon.com` resolves to Cloudflare IPs and `cloudflared` forwards **straight to `http://localhost:3001`** — the tunnel ingress talks to Express directly and skips nginx entirely. Nginx listens on `127.0.0.1:80` with no TLS config; its `fin.kirakon.com` vhost is only reachable over loopback and is not what public traffic uses. TLS terminates at Cloudflare, so there is no certificate on this host to renew and nothing in `deploy.sh` provisions one.
+**Edge / TLS — Cloudflare tunnel, no cert on this host.** `fin.kirakon.com` resolves to Cloudflare IPs and `cloudflared` forwards **straight to `http://localhost:3001`** — the tunnel ingress talks to Express directly. TLS terminates at Cloudflare, so there is no certificate on this host to renew and nothing in `deploy.sh` provisions one.
 
 Tunnel: `kirakon-mini` / `0cd710cd-152e-44f8-af5b-105e1803c435`, serving 12 hostnames (`fin`, `timesheet`, `coffee`, `git`, `pulse`, `token`, `invoice`, `ai`, `ai2`, `vault`, `ci`, `n8n`). Config lives in **two byte-identical copies**, `/etc/cloudflared/config.yml` and `~/.cloudflared/config.yml`. The running daemon reads the **`/etc` copy**; `~/.cloudflared` is the editable source. Change one, copy to the other, then reload — editing only one is the obvious trap.
 
@@ -61,7 +61,7 @@ Consequences worth knowing:
   ```bash
   cloudflared tunnel info 0cd710cd-152e-44f8-af5b-105e1803c435
   ```
-- `brew services list` reports `error` for both `cloudflared` (78) and `nginx` (1). The running processes were started by other supervisors, so neither is guaranteed to come back cleanly after a reboot. Unresolved.
+- `brew services list` reports `error` for both `cloudflared` (78) and `nginx` (1). The running processes were started by other supervisors, so neither is guaranteed to come back cleanly after a reboot. Unresolved. (Caddy is the Mini's current reverse proxy for path-splitting services; nginx is kept around only as a fallback for the few vhosts that haven't been migrated yet.)
 
 Manual update:
 ```bash
@@ -147,9 +147,7 @@ browser → Cloudflare (terminates TLS)
         → Express on 127.0.0.1:3001 under PM2 (single instance, 512M cap)
 ```
 
-**Nginx is not in this path.** It runs, and it has a `fin.kirakon.com` vhost proxying to `:3001`, but that vhost binds `127.0.0.1:80` and only ever sees loopback requests — it is useful for local testing and nothing else. Public traffic goes tunnel → Express directly.
-
-There is **no Let's Encrypt certificate and no TLS in nginx**. Earlier revisions of this file described an `nginx/fin.kirakon.com.conf` with SSL provisioned by `deploy.sh`; that has not matched the deployment for some time. See the Edge / TLS notes above.
+**No reverse proxy in fin's path.** The Mini's Caddy (and legacy nginx) front other services like `ai.kirakon.com`, but fin-dashboard is served by Express alone. There is **no Let's Encrypt certificate and no TLS on this host** — TLS terminates at Cloudflare. Earlier revisions of this file described an `nginx/fin.kirakon.com.conf` with SSL provisioned by `deploy.sh`; that has not matched the deployment for some time. See the Edge / TLS notes above.
 
 ## Model & token economy (standing instruction)
 
