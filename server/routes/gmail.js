@@ -140,6 +140,25 @@ router.post('/sync', async (req, res) => {
   }
 });
 
+// ─── GET /api/gmail/messages ──────────────────────────────────────────────
+// Returns the most recent rows of what the sync poller saw and did for this
+// user. Powers the "Gmail activity" feed in the admin UI so you can tell
+// whether a given statement email actually produced a row.
+router.get('/messages', (req, res) => {
+  const db = require('../db/database');
+  const limit = Math.min(200, Math.max(1, Number(req.query?.limit) || 50));
+  const rows = db.prepare(`
+    SELECT id, message_id, subject, from_addr, received_at, category,
+           attachment_count, vault_file_id, proposals_total, proposals_applied,
+           processed_at, processing_error, created_at
+      FROM gmail_messages
+     WHERE user_id = ?
+     ORDER BY COALESCE(received_at, created_at) DESC
+     LIMIT ?
+  `).all(req.user.id, limit);
+  res.json({ messages: rows, count: rows.length });
+});
+
 // Standalone handler for the public OAuth callback (no auth middleware).
 // Mounted directly in server/index.js at GET /api/gmail/callback.
 async function oauthCallback(req, res) {

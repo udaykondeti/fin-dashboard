@@ -767,6 +767,39 @@ function runMigrations() {
         db.exec('ALTER TABLE property_shortlist ADD COLUMN price_max REAL');
       }
     } },
+    { id: 44, name: 'create_gmail_messages', run: () => {
+      // Per-email ingestion log + dedup table for the Gmail poller.
+      // Gmail's message_id is opaque and unique forever within an account, so
+      // (user_id, message_id) is the natural dedup key — poller INSERT OR
+      // IGNOREs and uses changes=0 to skip re-processing. Separate from
+      // scheduled_payments so a re-poll doesn't re-propose duplicates and so
+      // the admin feed can show *every* email the poller looked at (even the
+      // skipped ones), not just the ones that produced a row.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS gmail_messages (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id         INTEGER NOT NULL,
+          message_id      TEXT NOT NULL,
+          thread_id       TEXT,
+          subject         TEXT,
+          from_addr       TEXT,
+          received_at     DATETIME,
+          snippet         TEXT,
+          category        TEXT,
+          attachment_count INTEGER DEFAULT 0,
+          vault_file_id   INTEGER,
+          agent_thread_id INTEGER,
+          proposals_total   INTEGER DEFAULT 0,
+          proposals_applied INTEGER DEFAULT 0,
+          processed_at    DATETIME,
+          processing_error TEXT,
+          created_at      DATETIME DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(user_id, message_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_gmail_messages_user_received
+          ON gmail_messages(user_id, received_at DESC);
+      `);
+    } },
   ];
 
   const appliedIds = new Set(

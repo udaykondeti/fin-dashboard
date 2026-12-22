@@ -66,4 +66,141 @@ function upsertTransaction(userId, t, { dryRun = false } = {}) {
   return r.changes > 0 ? 'inserted' : 'skipped';
 }
 
-module.exports = { upsertCreditCard, upsertScheduledPayment, upsertTransaction };
+// ─── New: broader entity coverage so a Gmail sweep updates more than cards ──
+//
+// Each helper prefers UPDATE over INSERT (no duplicates when the AMC sends
+// another credit confirm), and uses natural keys the user also uses in the
+// propose_* duplicate check so a manual add won't conflict with a sync.
+
+function upsertMutualFund(userId, mf, { dryRun = false } = {}) {
+  if (!mf.fund_name) return 'skipped';
+  const hit = db.prepare(
+    'SELECT id, units FROM mutual_funds WHERE user_id = ? AND lower(fund_name) = lower(?)'
+  ).get(userId, mf.fund_name);
+  if (hit) {
+    // Credit confirm: add the new units to the existing holding rather than
+    // overwriting. The mail LLM is asked to classify as "mf_credit" with a
+    // delta_units field for partial allotments.
+    const delta = Number(mf.delta_units) || 0;
+    if (dryRun) return 'updated';
+    if (delta > 0) {
+      db.prepare('UPDATE mutual_funds SET units = units + ? WHERE id = ?')
+        .run(delta, hit.id);
+    } else if (mf.units != null) {
+      db.prepare('UPDATE mutual_funds SET units = ?, avg_nav = COALESCE(?, avg_nav) WHERE id = ?')
+        .run(mf.units, mf.avg_nav || null, hit.id);
+    }
+    return 'updated';
+  }
+  if (dryRun) return 'inserted';
+  db.prepare(
+    'INSERT INTO mutual_funds (user_id, fund_name, units, avg_nav, fund_type, notes) VALUES (?,?,?,?,?,?)'
+  ).run(userId, mf.fund_name, Number(mf.units) || Number(mf.delta_units) || 0,
+    Number(mf.avg_nav) || 0, mf.fund_type || 'Equity', 'from-gmail');
+  return 'inserted';
+}
+
+function upsertNps(userId, n, { dryRun = false } = {}) {
+  if (!n.pran && !n.tier) return 'skipped';
+  const tier = n.tier || 'Tier I';
+  const hit = db.prepare(
+    `SELECT id, total_invested FROM nps_accounts
+     WHERE user_id = ? AND tier = ? AND COALESCE(pran,'') = COALESCE(?, '')`
+  ).get(userId, tier, n.pran || '');
+  const delta = Number(n.contribution) || 0;
+  if (hit) {
+    if (dryRun) return 'updated';
+    if (delta > 0) {
+      db.prepare('UPDATE nps_accounts SET total_invested = total_invested + ?, current_value = COALESCE(?, current_value) WHERE id = ?')
+        .run(delta, n.current_value || null, hit.id);
+    } else if (n.current_value != null) {
+      db.prepare('UPDATE nps_accounts SET current_value = ? WHERE id = ?').run(n.current_value, hit.id);
+    }
+    return 'updated';
+  }
+  if (dryRun) return 'inserted';
+  db.prepare(
+    'INSERT INTO nps_accounts (user_id, pran, tier, total_invested, current_value, notes) VALUES (?,?,?,?,?,?)'
+  ).run(userId, n.pran || null, tier, delta || Number(n.total_invested) || 0,
+    Number(n.current_value) || 0, 'from-gmail');
+  return 'inserted';
+}
+
+function upsertFixedDeposit(userId, f, { dryRun = false } = {}) {
+  if (!f.bank_name || !f.principal) return 'skipped';
+  const hit = db.prepare(
+    `SELECT id FROM fixed_deposits
+     WHERE user_id = ? AND lower(bank_name) = lower(?) AND principal = ? AND maturity_date = ?`
+  ).get(userId, f.bank_name, Number(f.principal), f.maturity_date || null);
+  if (hit) return 'updated';   // FD already on file — nothing to update from a routine interest email
+  if (dryRun) return 'inserted';
+  db.prepare(
+    `INSERT INTO fixed_deposits (user_id, bank_name, principal, interest_rate, start_date, maturity_date, notes)
+     VALUES (?,?,?,?,?,?,?)`
+  ).run(userId, f.bank_name, Number(f.principal), Number(f.interest_rate) || 0,
+    f.start_date || null, f.maturity_date || null, 'from-gmail');
+  return 'inserted';
+}
+
+function upsertInsurance(userId, p, { dryRun = false } = {}) {
+  if (!p.policy_name) return 'skipped';
+  const hit = db.prepare(
+    'SELECT id FROM insurance_policies WHERE user_id = ? AND lower(policy_name) = lower(?)'
+  ).get(userId, p.policy_name);
+  if (hit) {
+    if (dryRun) return 'updated';
+    // Premium paid emails: push next_due_date forward if the mail says so;
+    // keep existing cover/premium unless explicitly provided.
+    db.prepare(
+      `UPDATE insurance_policies
+       SET premium_amount = COALESCE(?, premium_amount),
+           next_due_date = COALESCE(?, next_due_date)
+       WHERE id = ?`
+    ).run(p.premium_amount || null, p.next_due_date || null, hit.id);
+    return 'updated';
+  }
+  if (dryRun) return 'inserted';
+  db.prepare(
+    `INSERT INTO insurance_policies (user_id, policy_name, insurer, policy_type, premium_amount, cover_amount, next_due_date, notes)
+     VALUES (?,?,?,?,?,?,?,?)`
+  ).run(userId, p.policy_name, p.insurer || 'Unknown', p.policy_type || 'Term',
+    Number(p.premium_amount) || 0, Number(p.cover_amount) || 0,
+    p.next_due_date || null, 'from-gmail');
+  return 'inserted';
+}
+
+function upsertStock(userId, s, { dryRun = false } = {}) {
+  if (!s.symbol) return 'skipped';
+  const sym = String(s.symbol).toUpperCase();
+  const hit = db.prepare(
+    'SELECT id, quantity FROM stocks WHERE user_id = ? AND upper(symbol) = ?'
+  ).get(userId, sym);
+  const delta = Number(s.delta_quantity) || 0;
+  if (hit) {
+    if (dryRun) return 'updated';
+    if (delta !== 0) {
+      // A broker 'order executed' / contract note — add (buy) or subtract (sell).
+      db.prepare('UPDATE stocks SET quantity = quantity + ? WHERE id = ?')
+        .run(delta, hit.id);
+    }
+    return 'updated';
+  }
+  if (dryRun) return 'inserted';
+  db.prepare(
+    `INSERT INTO stocks (user_id, symbol, exchange, company_name, quantity, avg_buy_price, notes)
+     VALUES (?,?,?,?,?,?,?)`
+  ).run(userId, sym, s.exchange || 'NSE', s.company_name || sym,
+    Number(s.quantity) || delta || 0, Number(s.avg_buy_price) || 0, 'from-gmail');
+  return 'inserted';
+}
+
+module.exports = {
+  upsertCreditCard,
+  upsertScheduledPayment,
+  upsertTransaction,
+  upsertMutualFund,
+  upsertNps,
+  upsertFixedDeposit,
+  upsertInsurance,
+  upsertStock,
+};
