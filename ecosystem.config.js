@@ -65,6 +65,7 @@ module.exports = {
       // `pm2 start ecosystem.config.js --only fin-gmail-mcp && pm2 save`.
       name: 'fin-gmail-mcp',
       script: path.join(root, 'mcp/gmail-mcp-http.mjs'),
+      exec_mode: 'fork',
       cwd: root,
       instances: 1,
       autorestart: true,
