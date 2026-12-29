@@ -56,6 +56,26 @@ module.exports = {
         OLLAMA_BASE_URL: 'http://localhost:11434/v1',
         OLLAMA_MODEL: 'qwen3.5:9b',
       }
+    },
+    {
+      // Gmail MCP over Streamable HTTP, so URL-based MCP clients (n8n's "MCP
+      // Client Tool" node) can reach the same six tools the stdio server
+      // exposes. Bearer-protected (MCP_HTTP_TOKEN, read from .env — NOT set
+      // here) and bound to 127.0.0.1 by default. Start once with
+      // `pm2 start ecosystem.config.js --only fin-gmail-mcp && pm2 save`.
+      name: 'fin-gmail-mcp',
+      script: path.join(root, 'mcp/gmail-mcp-http.mjs'),
+      cwd: root,
+      instances: 1,
+      autorestart: true,
+      watch: false,
+      max_memory_restart: '256M',
+      env: {
+        NODE_ENV: 'production',
+        DB_PATH: path.join(root, 'data/finance.db'),
+        MCP_HTTP_PORT: 3010,
+        MCP_HTTP_HOST: '127.0.0.1',
+      }
     }
   ]
 };
