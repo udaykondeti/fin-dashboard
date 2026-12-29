@@ -7,6 +7,7 @@
     "start": "node server/index.js",
     "dev": "nodemon server/index.js",
     "mcp:gmail": "node mcp/gmail-mcp.mjs",
+    "mcp:gmail:http": "node mcp/gmail-mcp-http.mjs",
     "gmail:check": "node scripts/gmail-check.js",
     "gmail:sync": "node scripts/gmail-finance-sync.js",
     "finances:reset": "node scripts/reset-finances.js"
