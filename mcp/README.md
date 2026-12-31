@@ -56,7 +56,7 @@ Because this exposes Gmail reads **and** DB writes over the network, it is
 1. Set a token in `.env` (and optionally the port/host):
    ```
    MCP_HTTP_TOKEN=<long random string>     # e.g. `openssl rand -hex 32`
-   MCP_HTTP_PORT=3010                       # default
+   MCP_HTTP_PORT=3011                       # default
    MCP_HTTP_HOST=127.0.0.1                  # default; set to the Tailscale IP to reach from another host
    ```
 2. Run it:
@@ -65,10 +65,10 @@ Because this exposes Gmail reads **and** DB writes over the network, it is
    # or under PM2 (entry added to ecosystem.config.js):
    pm2 start ecosystem.config.js --only fin-gmail-mcp && pm2 save
    ```
-   Liveness check (no token needed): `curl http://127.0.0.1:3010/healthz`
+   Liveness check (no token needed): `curl http://127.0.0.1:3011/healthz`
 3. In n8n → your **AI Agent** → add an **MCP Client Tool** sub-node:
    - **Server Transport:** `Streamable HTTP`
-   - **MCP Endpoint URL:** `http://127.0.0.1:3010/mcp` (n8n runs natively on the
+   - **MCP Endpoint URL:** `http://127.0.0.1:3011/mcp` (n8n runs natively on the
      same Mini, so localhost works; use the Tailscale IP + `MCP_HTTP_HOST` to
      reach it from elsewhere)
    - **Authentication:** `Bearer` → the `MCP_HTTP_TOKEN` value

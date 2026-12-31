@@ -74,7 +74,7 @@ module.exports = {
       env: {
         NODE_ENV: 'production',
         DB_PATH: path.join(root, 'data/finance.db'),
-        MCP_HTTP_PORT: 3010,
+        MCP_HTTP_PORT: 3011,
         MCP_HTTP_HOST: '127.0.0.1',
       }
     }
