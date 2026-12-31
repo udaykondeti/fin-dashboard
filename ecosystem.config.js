@@ -15,8 +15,9 @@ module.exports = {
         NODE_ENV: 'production',
         PORT: 3001,
         DB_PATH: path.join(root, 'data/finance.db'),
-        OLLAMA_BASE_URL: 'http://localhost:11434/v1',
+        OLLAMA_BASE_URL: 'http://localhost:4000/v1',
         OLLAMA_MODEL: 'qwen3.5:9b',
+        OLLAMA_API_KEY: process.env.LITELLM_MASTER_KEY,
       }
     },
     {
@@ -31,9 +32,10 @@ module.exports = {
       env: {
         NODE_ENV: 'production',
         DB_PATH: path.join(root, 'data/finance.db'),
-        OLLAMA_BASE_URL: 'http://localhost:11434/v1',
+        OLLAMA_BASE_URL: 'http://localhost:4000/v1',
         OLLAMA_MODEL: 'qwen3.5:9b',
-        OLLAMA_VISION_MODEL: 'llava:7b',
+        OLLAMA_API_KEY: process.env.LITELLM_MASTER_KEY,
+        OLLAMA_VISION_MODEL: 'vision',
       }
     },
     {
@@ -53,8 +55,9 @@ module.exports = {
       env: {
         NODE_ENV: 'production',
         DB_PATH: path.join(root, 'data/finance.db'),
-        OLLAMA_BASE_URL: 'http://localhost:11434/v1',
+        OLLAMA_BASE_URL: 'http://localhost:4000/v1',
         OLLAMA_MODEL: 'qwen3.5:9b',
+        OLLAMA_API_KEY: process.env.LITELLM_MASTER_KEY,
       }
     },
     {
